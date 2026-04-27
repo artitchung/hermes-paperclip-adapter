@@ -126,6 +126,13 @@ Available toolsets: `terminal`, `file`, `web`, `browser`, `code_execution`, `vis
 | `persistSession` | boolean | `true` | Resume sessions across heartbeats |
 | `worktreeMode` | boolean | `false` | Git worktree isolation |
 | `checkpoints` | boolean | `false` | Enable filesystem checkpoints for rollback |
+| `profile` | string | *(unset)* | Hermes profile name. Unset → shared `~/.hermes`. `"auto"` → derives `paperclip-<agentId>`. Explicit string → used verbatim if it matches `^[a-z0-9][a-z0-9_-]{0,63}$`. Each profile gets its own `~/.hermes/profiles/<name>/` (memories, sessions, skills) — useful for isolating MEMORY.md across sibling agents on the same host. |
+
+#### Per-agent profiles
+
+When several `hermes_local` agents share the same OS user, they share `~/.hermes/memories/MEMORY.md` by default. Setting `adapterConfig.profile = "auto"` (recommended) routes each agent through `~/.hermes/profiles/paperclip-<agentId>/` via Hermes's `-p` flag, which Hermes resolves into `HERMES_HOME` before any other subsystem loads. The adapter creates the profile dir on first execute (idempotent), and falls back to the shared `~/.hermes` with a warning if creation silently fails.
+
+Migration: durable facts in the shared `MEMORY.md` are **not** auto-seeded into per-agent profiles. Operators copy specific lines into the new profile's `MEMORY.md` before flipping if they want continuity. Rollback: clear `adapterConfig.profile` and the next wake reverts to the shared `~/.hermes`. The profile dir is preserved for re-enable.
 
 ### Advanced
 

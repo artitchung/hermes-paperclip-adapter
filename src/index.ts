@@ -59,6 +59,7 @@ tools, persistent memory, session persistence, skills, and MCP support.
 | persistSession | boolean | true | Resume sessions across heartbeats |
 | worktreeMode | boolean | false | Use git worktree for isolated changes |
 | checkpoints | boolean | false | Enable filesystem checkpoints |
+| profile | string | (unset) | Hermes profile name. Unset → shared ~/.hermes. "auto" → derives paperclip-<agentId>. Each profile gets its own ~/.hermes/profiles/<name>/ tree, isolating memories/sessions across sibling agents on the same host. |
 
 ## Advanced
 

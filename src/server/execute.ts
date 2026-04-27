@@ -44,6 +44,60 @@ import {
   resolveProvider,
 } from "./detect-model.js";
 
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileP = promisify(execFile);
+
+// ---------------------------------------------------------------------------
+// Hermes profile helpers (opt-in per-agent HERMES_HOME)
+//
+// When `adapterConfig.profile` is set, the adapter prepends `-p <name>` to
+// the hermes invocation. Hermes resolves that flag into HERMES_HOME early in
+// startup, so each profile gets its own ~/.hermes/profiles/<name>/ tree
+// (memories, sessions, skills, etc.) and cannot read or write a sibling
+// agent's MEMORY.md.
+// ---------------------------------------------------------------------------
+
+const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+function resolveProfileName(
+  rawProfile: string | undefined,
+  agentId: string | undefined,
+): string | undefined {
+  if (!rawProfile) return undefined;
+  if (rawProfile === "auto") {
+    const id = (agentId ?? "").toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    if (!id) return undefined;
+    // 64-char limit minus the "paperclip-" prefix (10 chars) -> 54 max for id slice
+    return `paperclip-${id.slice(0, 54)}`;
+  }
+  return PROFILE_NAME_RE.test(rawProfile) ? rawProfile : undefined;
+}
+
+function profileDirFor(name: string): string {
+  const home = process.env.HERMES_HOME ?? `${homedir()}/.hermes`;
+  return `${home}/profiles/${name}`;
+}
+
+async function ensureHermesProfile(
+  name: string,
+  hermesCmd: string,
+): Promise<boolean> {
+  const dir = profileDirFor(name);
+  if (existsSync(dir)) return true;
+  try {
+    await execFileP(hermesCmd, ["profile", "create", name, "--no-alias"], {
+      timeout: 10_000,
+    });
+  } catch {
+    // hermes profile create exits 0 even on failure; rely on existence check below
+  }
+  return existsSync(dir);
+}
+
 // ---------------------------------------------------------------------------
 // Config helpers
 // ---------------------------------------------------------------------------
@@ -357,13 +411,26 @@ export async function execute(
     model,
   });
 
+  // ── Resolve hermes profile (opt-in per-agent HERMES_HOME) ──────────────
+  // Unset → current behavior. "auto" → derive paperclip-<agentId>. Explicit
+  // string → used verbatim if it matches the profile-name regex; otherwise
+  // ignored with a warning at spawn time.
+  const profileName = resolveProfileName(
+    cfgString(config.profile),
+    ctx.agent?.id,
+  );
+
   // ── Build prompt ───────────────────────────────────────────────────────
   const prompt = buildPrompt(ctx, config);
 
   // ── Build command args ─────────────────────────────────────────────────
   // Use -Q (quiet) to get clean output: just response + session_id line
+  // When a profile is set, `-p <name>` must precede the subcommand so hermes
+  // resolves HERMES_HOME before any other subsystem loads.
   const useQuiet = cfgBoolean(config.quiet) !== false; // default true
-  const args: string[] = ["chat", "-q", prompt];
+  const args: string[] = profileName
+    ? ["-p", profileName, "chat", "-q", prompt]
+    : ["chat", "-q", prompt];
   if (useQuiet) args.push("-Q");
 
   if (model) {
@@ -447,6 +514,28 @@ export async function execute(
       "stdout",
       `[hermes] Resuming session: ${prevSessionId}\n`,
     );
+  }
+
+  // ── Ensure hermes profile dir before spawning ──────────────────────────
+  // `hermes profile create` exits 0 even on failure (e.g. PermissionError on
+  // a sandboxed mkdir prints to stderr but sys.exit(0)). The on-disk
+  // existence check is the source of truth — fall back cleanly to the
+  // default ~/.hermes if creation silently failed.
+  if (profileName) {
+    const ok = await ensureHermesProfile(profileName, hermesCmd);
+    if (!ok) {
+      await ctx.onLog(
+        "stderr",
+        `[hermes] Failed to ensure profile '${profileName}' (dir missing after create); falling back to default ~/.hermes\n`,
+      );
+      const idx = args.indexOf("-p");
+      if (idx === 0) args.splice(0, 2);
+    } else {
+      await ctx.onLog(
+        "stdout",
+        `[hermes] Using profile '${profileName}' (HERMES_HOME=${profileDirFor(profileName)})\n`,
+      );
+    }
   }
 
   // ── Execute ────────────────────────────────────────────────────────────
